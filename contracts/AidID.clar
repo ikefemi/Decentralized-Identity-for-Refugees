@@ -6,8 +6,17 @@
 (define-constant err-verification-failed (err u104))
 (define-constant err-insufficient-reputation (err u105))
 (define-constant err-recovery-not-allowed (err u106))
+(define-constant err-attestation-revoked (err u110))
+(define-constant err-identity-suspended (err u111))
+(define-constant err-verifier-suspended (err u112))
+(define-constant err-invalid-reason (err u113))
 (define-constant min-reputation-for-attestation u50)
 (define-constant max-emergency-contacts u5)
+(define-constant reason-fraud u1)
+(define-constant reason-compromise u2)
+(define-constant reason-error u3)
+(define-constant reason-security-request u4)
+(define-constant reason-abuse u5)
 (define-constant recovery-delay-blocks u1440)
 
 (define-map identities
@@ -73,6 +82,33 @@
   { approved-block: uint, is-active: bool }
 )
 
+(define-map revoked-attestations
+  { attestation-id: uint }
+  {
+    revoked: bool,
+    reason: uint,
+    revocation-block: uint
+  }
+)
+
+(define-map suspended-identities
+  { identity-id: principal }
+  {
+    suspended: bool,
+    reason: uint,
+    suspension-block: uint
+  }
+)
+
+(define-map suspended-verifiers
+  { verifier-id: principal }
+  {
+    suspended: bool,
+    reason: uint,
+    suspension-block: uint
+  }
+)
+
 (define-data-var attestation-nonce uint u0)
 (define-data-var total-identities uint u0)
 (define-data-var total-verifications uint u0)
@@ -129,9 +165,17 @@
       (verifier-id tx-sender)
       (identity-data (unwrap! (map-get? identities { identity-id: identity-id }) err-not-found))
       (verifier-data (unwrap! (map-get? verifiers { verifier-id: verifier-id }) err-not-found))
+      (identity-suspended (match (map-get? suspended-identities { identity-id: identity-id })
+        suspension-data (get suspended suspension-data)
+        false))
+      (verifier-suspended (match (map-get? suspended-verifiers { verifier-id: verifier-id })
+        suspension-data (get suspended suspension-data)
+        false))
     )
     (asserts! (get is-approved verifier-data) err-unauthorized)
     (asserts! (get is-active identity-data) err-not-found)
+    (asserts! (not identity-suspended) err-identity-suspended)
+    (asserts! (not verifier-suspended) err-verifier-suspended)
     (map-set identities
       { identity-id: identity-id }
       (merge identity-data { is-verified: true, reputation-score: (+ (get reputation-score identity-data) u25) })
@@ -153,9 +197,17 @@
       (current-block stacks-block-height)
       (identity-data (unwrap! (map-get? identities { identity-id: identity-id }) err-not-found))
       (verifier-data (unwrap! (map-get? verifiers { verifier-id: verifier-id }) err-not-found))
+      (identity-suspended (match (map-get? suspended-identities { identity-id: identity-id })
+        suspension-data (get suspended suspension-data)
+        false))
+      (verifier-suspended (match (map-get? suspended-verifiers { verifier-id: verifier-id })
+        suspension-data (get suspended suspension-data)
+        false))
     )
     (asserts! (get is-approved verifier-data) err-unauthorized)
     (asserts! (get is-verified identity-data) err-verification-failed)
+    (asserts! (not identity-suspended) err-identity-suspended)
+    (asserts! (not verifier-suspended) err-verifier-suspended)
     (map-set document-attestations
       { attestation-id: attestation-id }
       {
@@ -335,6 +387,123 @@
   )
 )
 
+(define-public (revoke-attestation (attestation-id uint) (reason uint))
+  (let
+    (
+      (verifier-id tx-sender)
+      (attestation-data (unwrap! (map-get? document-attestations { attestation-id: attestation-id }) err-not-found))
+      (current-block stacks-block-height)
+    )
+    (asserts! (is-eq verifier-id (get verifier-id attestation-data)) err-unauthorized)
+    (asserts! (or (is-eq reason reason-fraud) (or (is-eq reason reason-compromise) (or (is-eq reason reason-error) (or (is-eq reason reason-security-request) (is-eq reason reason-abuse))))) err-invalid-reason)
+    (map-set revoked-attestations
+      { attestation-id: attestation-id }
+      {
+        revoked: true,
+        reason: reason,
+        revocation-block: current-block
+      }
+    )
+    (ok attestation-id)
+  )
+)
+
+(define-public (suspend-identity (identity-id principal) (reason uint))
+  (let
+    (
+      (current-block stacks-block-height)
+      (identity-data (unwrap! (map-get? identities { identity-id: identity-id }) err-not-found))
+    )
+    (asserts! (is-eq tx-sender contract-owner) err-unauthorized)
+    (asserts! (or (is-eq reason reason-fraud) (or (is-eq reason reason-compromise) (or (is-eq reason reason-error) (or (is-eq reason reason-abuse) (is-eq reason reason-security-request))))) err-invalid-reason)
+    (map-set suspended-identities
+      { identity-id: identity-id }
+      {
+        suspended: true,
+        reason: reason,
+        suspension-block: current-block
+      }
+    )
+    (ok true)
+  )
+)
+
+(define-public (unsuspend-identity (identity-id principal))
+  (let
+    (
+      (identity-data (unwrap! (map-get? identities { identity-id: identity-id }) err-not-found))
+    )
+    (asserts! (is-eq tx-sender contract-owner) err-unauthorized)
+    (map-set suspended-identities
+      { identity-id: identity-id }
+      {
+        suspended: false,
+        reason: u0,
+        suspension-block: u0
+      }
+    )
+    (ok true)
+  )
+)
+
+(define-public (request-identity-suspension (reason uint))
+  (let
+    (
+      (identity-id tx-sender)
+      (current-block stacks-block-height)
+      (identity-data (unwrap! (map-get? identities { identity-id: identity-id }) err-not-found))
+    )
+    (asserts! (is-eq reason reason-security-request) err-invalid-reason)
+    (map-set suspended-identities
+      { identity-id: identity-id }
+      {
+        suspended: true,
+        reason: reason,
+        suspension-block: current-block
+      }
+    )
+    (ok true)
+  )
+)
+
+(define-public (suspend-verifier (verifier-id principal) (reason uint))
+  (let
+    (
+      (current-block stacks-block-height)
+      (verifier-data (unwrap! (map-get? verifiers { verifier-id: verifier-id }) err-not-found))
+    )
+    (asserts! (is-eq tx-sender contract-owner) err-unauthorized)
+    (asserts! (or (is-eq reason reason-fraud) (or (is-eq reason reason-abuse) (or (is-eq reason reason-error) (is-eq reason reason-compromise)))) err-invalid-reason)
+    (map-set suspended-verifiers
+      { verifier-id: verifier-id }
+      {
+        suspended: true,
+        reason: reason,
+        suspension-block: current-block
+      }
+    )
+    (ok true)
+  )
+)
+
+(define-public (unsuspend-verifier (verifier-id principal))
+  (let
+    (
+      (verifier-data (unwrap! (map-get? verifiers { verifier-id: verifier-id }) err-not-found))
+    )
+    (asserts! (is-eq tx-sender contract-owner) err-unauthorized)
+    (map-set suspended-verifiers
+      { verifier-id: verifier-id }
+      {
+        suspended: false,
+        reason: u0,
+        suspension-block: u0
+      }
+    )
+    (ok true)
+  )
+)
+
 (define-read-only (get-contract-stats)
   {
     total-identities: (var-get total-identities),
@@ -344,12 +513,55 @@
 )
 
 (define-read-only (is-attestation-valid (attestation-id uint))
-  (match (map-get? document-attestations { attestation-id: attestation-id })
-    attestation-data
-      (and
-        (get is-valid attestation-data)
-        (< stacks-block-height (get expiry-block attestation-data))
-      )
+  (let
+    (
+      (is-revoked (match (map-get? revoked-attestations { attestation-id: attestation-id })
+        revocation-data (get revoked revocation-data)
+        false))
+    )
+    (match (map-get? document-attestations { attestation-id: attestation-id })
+      attestation-data
+        (and
+          (get is-valid attestation-data)
+          (< stacks-block-height (get expiry-block attestation-data))
+          (not is-revoked)
+        )
+      false
+    )
+  )
+)
+
+(define-read-only (is-attestation-revoked (attestation-id uint))
+  (match (map-get? revoked-attestations { attestation-id: attestation-id })
+    revocation-data (get revoked revocation-data)
     false
+  )
+)
+
+(define-read-only (is-identity-suspended (identity-id principal))
+  (match (map-get? suspended-identities { identity-id: identity-id })
+    suspension-data (get suspended suspension-data)
+    false
+  )
+)
+
+(define-read-only (is-verifier-suspended (verifier-id principal))
+  (match (map-get? suspended-verifiers { verifier-id: verifier-id })
+    suspension-data (get suspended suspension-data)
+    false
+  )
+)
+
+(define-read-only (get-revocation-reason (attestation-id uint))
+  (match (map-get? revoked-attestations { attestation-id: attestation-id })
+    revocation-data (get reason revocation-data)
+    u0
+  )
+)
+
+(define-read-only (get-suspension-reason (identity-id principal))
+  (match (map-get? suspended-identities { identity-id: identity-id })
+    suspension-data (get reason suspension-data)
+    u0
   )
 )
