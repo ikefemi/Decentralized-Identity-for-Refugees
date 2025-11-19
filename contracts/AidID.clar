@@ -18,6 +18,30 @@
 (define-constant reason-security-request u4)
 (define-constant reason-abuse u5)
 (define-constant recovery-delay-blocks u1440)
+(define-constant audit-event-registration u1)
+(define-constant audit-event-verification u2)
+(define-constant audit-event-attestation u3)
+(define-constant audit-event-revocation u4)
+(define-constant audit-event-emergency-contact u5)
+(define-constant audit-event-guardian u6)
+(define-constant audit-event-recovery u7)
+(define-constant audit-event-suspension u8)
+(define-constant audit-event-reputation u9)
+
+(define-map audit-logs
+  { actor: principal, nonce: uint }
+  {
+    event-type: uint,
+    target: principal,
+    block-height: uint,
+    reason: uint
+  }
+)
+
+(define-map audit-log-counters
+  { principal: principal }
+  { counter: uint }
+)
 
 (define-map identities
   { identity-id: principal }
@@ -113,6 +137,23 @@
 (define-data-var total-identities uint u0)
 (define-data-var total-verifications uint u0)
 
+(define-private (log-audit-event (event-type uint) (target principal) (reason uint))
+  (let (
+    (actor tx-sender)
+    (current-counter (match (map-get? audit-log-counters { principal: actor })
+      counter-data (get counter counter-data)
+      u0))
+    (new-counter (+ current-counter u1))
+  )
+    (map-set audit-log-counters { principal: actor } { counter: new-counter })
+    (map-set audit-logs
+      { actor: actor, nonce: current-counter }
+      { event-type: event-type, target: target, block-height: stacks-block-height, reason: reason }
+    )
+    true
+  )
+)
+
 (define-public (register-identity (name (string-ascii 64)) (biometric-hash (buff 32)))
   (let
     (
@@ -134,6 +175,7 @@
       }
     )
     (var-set total-identities (+ (var-get total-identities) u1))
+    (log-audit-event audit-event-registration identity-id u0)
     (ok identity-id)
   )
 )
@@ -185,6 +227,7 @@
       (merge verifier-data { verification-count: (+ (get verification-count verifier-data) u1) })
     )
     (var-set total-verifications (+ (var-get total-verifications) u1))
+    (log-audit-event audit-event-verification identity-id u0)
     (ok true)
   )
 )
@@ -225,6 +268,7 @@
       { identity-id: identity-id }
       (merge identity-data { reputation-score: (+ (get reputation-score identity-data) u15) })
     )
+    (log-audit-event audit-event-attestation identity-id u0)
     (ok attestation-id)
   )
 )
@@ -252,6 +296,7 @@
       { identity-id: identity-id }
       (merge identity-data { emergency-contact-count: (+ current-contact-count u1) })
     )
+    (log-audit-event audit-event-emergency-contact identity-id u0)
     (ok current-contact-count)
   )
 )
@@ -269,6 +314,7 @@
       { identity-id: identity-id, guardian-address: guardian-address }
       { approved-block: current-block, is-active: true }
     )
+    (log-audit-event audit-event-guardian identity-id u0)
     (ok guardian-address)
   )
 )
@@ -295,6 +341,7 @@
         is-executed: false
       }
     )
+    (log-audit-event audit-event-recovery identity-id u0)
     (ok true)
   )
 )
@@ -336,6 +383,7 @@
       { identity-id: identity-id }
       (merge recovery-data { is-executed: true })
     )
+    (log-audit-event audit-event-recovery identity-id u0)
     (ok (get new-address recovery-data))
   )
 )
@@ -356,6 +404,7 @@
       { identity-id: identity-id }
       (merge identity-data { reputation-score: new-score })
     )
+    (log-audit-event audit-event-reputation identity-id u0)
     (ok new-score)
   )
 )
@@ -404,6 +453,9 @@
         revocation-block: current-block
       }
     )
+    (let ((target (get identity-id attestation-data)))
+      (log-audit-event audit-event-revocation target reason)
+    )
     (ok attestation-id)
   )
 )
@@ -424,6 +476,7 @@
         suspension-block: current-block
       }
     )
+    (log-audit-event audit-event-suspension identity-id reason)
     (ok true)
   )
 )
@@ -442,6 +495,7 @@
         suspension-block: u0
       }
     )
+    (log-audit-event audit-event-suspension identity-id u0)
     (ok true)
   )
 )
@@ -462,6 +516,7 @@
         suspension-block: current-block
       }
     )
+    (log-audit-event audit-event-suspension identity-id reason)
     (ok true)
   )
 )
@@ -482,6 +537,7 @@
         suspension-block: current-block
       }
     )
+    (log-audit-event audit-event-suspension verifier-id reason)
     (ok true)
   )
 )
@@ -500,7 +556,19 @@
         suspension-block: u0
       }
     )
+    (log-audit-event audit-event-suspension verifier-id u0)
     (ok true)
+  )
+)
+
+(define-read-only (get-audit-log (actor principal) (nonce uint))
+  (map-get? audit-logs { actor: actor, nonce: nonce })
+)
+
+(define-read-only (get-audit-log-counter (actor principal))
+  (match (map-get? audit-log-counters { principal: actor })
+    counter-data (get counter counter-data)
+    u0
   )
 )
 
